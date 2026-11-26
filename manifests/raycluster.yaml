@@ -1,0 +1,111 @@
+# One Ray cluster spanning Raspberry Pi 5s (CPU workers) and an NVIDIA Jetson (GPU worker).
+# Edit the replica count and CPU/memory numbers to match your boards; values here fit
+# 16 GB Pi 5s and a 64 GB Jetson AGX Orin and leave room for the OS and k3s.
+#
+# Ray, Python (minor) and NumPy must match on every node: the Pi image (image/pi, the official
+# aarch64 Ray image + a NumPy pin) and the Jetson image (image/jetson) are both Ray 2.60.1,
+# Python 3.10, NumPy 1.26.4. Change them together; examples/versions.py checks.
+#
+# Ray also compares the Python *patch* version by default, and the two images can never agree
+# on it (conda's 3.10.22 in the Ray image vs Ubuntu's 3.10.12 under NVIDIA's PyTorch).
+# RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL=minor is Ray's own switch for this: it still refuses
+# a 3.10/3.11 mix and logs the patch difference. Patch releases keep bytecode and pickle formats.
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: edge
+  namespace: ray
+spec:
+  rayVersion: "2.60.1"
+  headGroupSpec:
+    rayStartParams:
+      # The head shares its Pi with the k3s control plane, so it offers Ray only 1 CPU.
+      num-cpus: "1"
+      dashboard-host: "0.0.0.0"
+    template:
+      spec:
+        nodeSelector:
+          node-role.kubernetes.io/control-plane: "true"
+        containers:
+          - name: ray-head
+            image: ghcr.io/fdflabs/jetson-ray-cluster/ray-pi:2.60.1
+            env:
+              - { name: RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL, value: minor }
+            resources:
+              requests: { cpu: "1", memory: "3Gi" }
+              limits: { cpu: "1", memory: "3Gi" }
+            ports:
+              - { containerPort: 6379, name: gcs }
+              - { containerPort: 8265, name: dashboard }
+              - { containerPort: 10001, name: client }
+            volumeMounts:
+              - { name: shm, mountPath: /dev/shm }
+        volumes:
+          # Ray's object store lives in /dev/shm; the container default is 64 MB.
+          - { name: shm, emptyDir: { medium: Memory, sizeLimit: 1Gi } }
+  workerGroupSpecs:
+    # One worker per Pi. Set replicas to your number of Pis (the head's Pi gets one too).
+    - groupName: pi
+      replicas: 2
+      minReplicas: 2
+      maxReplicas: 2
+      rayStartParams:
+        num-cpus: "3"
+      template:
+        metadata:
+          labels: { ray-group: pi }
+        spec:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              # The tainted Jetson must not count as an empty slot the spread tries to fill.
+              nodeTaintsPolicy: Honor
+              labelSelector:
+                matchLabels: { ray-group: pi }
+          containers:
+            - name: ray-worker
+              image: ghcr.io/fdflabs/jetson-ray-cluster/ray-pi:2.60.1
+              env:
+                - { name: RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL, value: minor }
+              resources:
+                requests: { cpu: "2500m", memory: "8Gi" }
+                limits: { cpu: "3", memory: "8Gi" }
+              volumeMounts:
+                - { name: shm, mountPath: /dev/shm }
+          volumes:
+            - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }
+    # The Jetson: CPU cores plus its GPU. The node is tainted by join.sh --jetson, so only this
+    # pod lands there and everything else the Jetson runs keeps the remaining cores and memory
+    # (its GPU shares that same memory).
+    - groupName: jetson
+      replicas: 1
+      minReplicas: 1
+      maxReplicas: 1
+      rayStartParams:
+        num-cpus: "8"
+        # The GPU reaches the container through the nvidia runtime's Jetson CSV mounts, not a
+        # Kubernetes device plugin, so Ray is told about it by hand.
+        num-gpus: "1"
+      template:
+        spec:
+          runtimeClassName: nvidia
+          nodeSelector: { accelerator: jetson }
+          tolerations:
+            - { key: accelerator, value: jetson, effect: NoSchedule }
+          containers:
+            - name: ray-worker
+              # Built on the Jetson by scripts/build-jetson-image.sh; never pulled.
+              image: jetson-ray:2.60.1
+              imagePullPolicy: Never
+              env:
+                - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+                - { name: NVIDIA_DRIVER_CAPABILITIES, value: all }
+                - { name: RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL, value: minor }
+              resources:
+                requests: { cpu: "7", memory: "16Gi" }
+                limits: { cpu: "8", memory: "16Gi" }
+              volumeMounts:
+                - { name: shm, mountPath: /dev/shm }
+          volumes:
+            - { name: shm, emptyDir: { medium: Memory, sizeLimit: 4Gi } }

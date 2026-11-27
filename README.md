@@ -202,8 +202,9 @@ Each of these broke a run while we built this:
    warning about the patch difference (you will see it in job output; it is expected).
 6. **Arrays sent from a Pi fail on the Jetson: `No module named 'numpy._core.numeric'`.** The
    Ray image ships NumPy 2, NVIDIA's Jetson PyTorch is built against NumPy 1 and refuses NumPy 2
-   (`RuntimeError: Numpy is not available`), and NumPy 2 pickles cannot be read by NumPy 1. Both
-   images pin **NumPy 1.26.4**. Newer Jetson PyTorch builds that accept NumPy 2 need libraries we
+   (`RuntimeError: Numpy is not available`), and NumPy 2 pickles cannot be read by NumPy 1. The
+   Jetson image pins **NumPy 1.26.4**, and each Pi pod installs the same version before Ray
+   starts (see the `command`/`args` in the manifest), so a Pi pod needs PyPI when it starts. Newer Jetson PyTorch builds that accept NumPy 2 need libraries we
    could not install cleanly on JetPack 6; revisit on JetPack 7.
 7. **k3s cannot see the Jetson image.** k3s has its own containerd and does not see Docker's
    images. `build-jetson-image.sh` builds with Docker, then imports into k3s
@@ -219,6 +220,8 @@ Each of these broke a run while we built this:
   multi-server setup; this repo does not configure it.
 - **SD cards wear out** under Kubernetes' constant writes. For a long-lived cluster, boot at
   least the server from an SSD or NVMe.
+- **Pi pods need internet when they start**: they run the official Ray image and install the
+  NumPy pin (~14 MB from PyPI) at every start (trap 6).
 - **The Jetson image is big** (~20 GB on disk, ~7 GB base download) and is built on the Jetson,
   not pulled from a registry.
 - **No GPU sharing across jobs.** The Jetson worker offers one GPU to Ray; Ray serializes
@@ -247,7 +250,6 @@ scripts/install-server.sh      k3s server + Helm + KubeRay operator
 scripts/join.sh                join a Pi, or a Jetson with --jetson
 scripts/build-jetson-image.sh  build the Jetson Ray image and load it into k3s
 image/jetson/Dockerfile        Jetson worker: NVIDIA PyTorch base + Ray + NumPy pin
-image/pi/Dockerfile            Pi head/worker: official Ray image + NumPy pin (CI publishes it)
 manifests/raycluster.yaml      the Ray cluster: head, Pi workers, Jetson GPU worker
 examples/                      versions, spread, gpu_check, pipeline
 check.sh                       end-to-end proof; run on the server

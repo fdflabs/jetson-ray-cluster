@@ -2,9 +2,13 @@
 # Edit the replica count and CPU/memory numbers to match your boards; values here fit
 # 16 GB Pi 5s and a 64 GB Jetson AGX Orin and leave room for the OS and k3s.
 #
-# Ray, Python (minor) and NumPy must match on every node: the Pi image (image/pi, the official
-# aarch64 Ray image + a NumPy pin) and the Jetson image (image/jetson) are both Ray 2.60.1,
-# Python 3.10, NumPy 1.26.4. Change them together; examples/versions.py checks.
+# Ray, Python (minor) and NumPy must match on every node. The Pis run the official aarch64 Ray
+# image, which ships NumPy 2; the Jetson's PyTorch needs NumPy 1, and NumPy 2 pickles cannot be
+# read by NumPy 1. So each Pi container installs NumPy 1.26.4 before starting Ray (the
+# ray.io/overwrite-container-cmd annotation lets us run a command before KubeRay's generated
+# `ray start`, which it passes in $KUBERAY_GEN_RAY_START_CMD). Trade-off: a Pi pod needs PyPI
+# (~14 MB) every time it starts. The Jetson image (image/jetson) bakes the same pin in.
+# Ray 2.60.1, Python 3.10, NumPy 1.26.4 everywhere; change them together; examples/versions.py checks.
 #
 # Ray also compares the Python *patch* version by default, and the two images can never agree
 # on it (conda's 3.10.22 in the Ray image vs Ubuntu's 3.10.12 under NVIDIA's PyTorch).
@@ -15,6 +19,8 @@ kind: RayCluster
 metadata:
   name: edge
   namespace: ray
+  annotations:
+    ray.io/overwrite-container-cmd: "true"
 spec:
   rayVersion: "2.60.1"
   headGroupSpec:
@@ -28,7 +34,9 @@ spec:
           node-role.kubernetes.io/control-plane: "true"
         containers:
           - name: ray-head
-            image: ghcr.io/fdflabs/jetson-ray-cluster/ray-pi:2.60.1
+            image: rayproject/ray:2.60.1-aarch64
+            command: ["/bin/bash", "-c", "--"]
+            args: ["pip install --no-cache-dir numpy==1.26.4 && $KUBERAY_GEN_RAY_START_CMD"]
             env:
               - { name: RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL, value: minor }
             resources:
@@ -65,7 +73,9 @@ spec:
                 matchLabels: { ray-group: pi }
           containers:
             - name: ray-worker
-              image: ghcr.io/fdflabs/jetson-ray-cluster/ray-pi:2.60.1
+              image: rayproject/ray:2.60.1-aarch64
+              command: ["/bin/bash", "-c", "--"]
+              args: ["pip install --no-cache-dir numpy==1.26.4 && $KUBERAY_GEN_RAY_START_CMD"]
               env:
                 - { name: RAY_DEFAULT_PYTHON_VERSION_MATCH_LEVEL, value: minor }
               resources:
@@ -98,6 +108,9 @@ spec:
               # Built on the Jetson by scripts/build-jetson-image.sh; never pulled.
               image: jetson-ray:2.60.1
               imagePullPolicy: Never
+              # NumPy is pinned in the image; the annotation still requires an explicit command.
+              command: ["/bin/bash", "-c", "--"]
+              args: ["$KUBERAY_GEN_RAY_START_CMD"]
               env:
                 - { name: NVIDIA_VISIBLE_DEVICES, value: all }
                 - { name: NVIDIA_DRIVER_CAPABILITIES, value: all }

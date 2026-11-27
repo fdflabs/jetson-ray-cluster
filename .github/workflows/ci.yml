@@ -39,3 +39,18 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push ghcr.io/${{ github.repository }}/ray-pi:2.60.1
+      # The README tells strangers to pull this image, so it must be anonymously pullable.
+      # New GHCR packages start private; this step stays red until the package is Public.
+      - name: anonymous pull works
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          repo="${GITHUB_REPOSITORY,,}/ray-pi"
+          # A private package already refuses the anonymous token request (401), so both calls
+          # sit under one check that names the fix.
+          if ! token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token) \
+             || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" \
+                  -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
+                  "https://ghcr.io/v2/${repo}/manifests/2.60.1"; then
+            echo "::error::ghcr.io/${repo}:2.60.1 is not publicly pullable: set the package to Public in its GitHub settings"
+            exit 1
+          fi

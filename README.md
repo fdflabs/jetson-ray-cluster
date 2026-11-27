@@ -46,7 +46,9 @@ cost us a failed run). That is what this repo is.
 ## Measured on the reference cluster
 
 Two Raspberry Pi 5 (16 GB) on Wi-Fi + one Jetson AGX Orin 64 GB on Ethernet, one home LAN.
-`./check.sh` output:
+The last full `./check.sh` pass with the Jetson was on 2026-11-27 (commit `28dc5c3`); the Jetson
+has since gone back to other work, so later changes (the DNS fix in trap 10) were tested on
+the Pis only. `./check.sh` output:
 
 | Check | Result |
 |---|---|
@@ -213,6 +215,17 @@ Each of these broke a run while we built this:
    manifest mounts a memory-backed `/dev/shm` for every Ray pod.
 9. **The k3s download fails halfway on a home connection.** The scripts retry the install
    three times before giving up.
+10. **After a power cut, pods cannot resolve any name.** The server Pi came back before the
+    main router and joined a fallback Wi-Fi network first. CoreDNS takes its upstream
+    DNS server from the board's `resolv.conf` when its pod starts, so it kept the fallback network's
+    server after the Pi moved back, and every Pi pod failed its start-up NumPy download.
+    `install-server.sh` and `join.sh` point k3s at fixed upstream servers (`UPSTREAM_DNS`,
+    default `1.1.1.1 8.8.8.8`). Also give your main network the highest NetworkManager
+    `connection.autoconnect-priority` on every board.
+11. **After a power cut, Ray crashes with `ValueError: bad marshal data`.** An unclean power loss
+    corrupted the Ray image cached on the server Pi's SD card. Delete it
+    (`sudo k3s crictl rmi rayproject/ray:2.60.1-aarch64`) and let k3s pull it again. A UPS, or
+    booting from an SSD, avoids it.
 
 ## Limitations
 

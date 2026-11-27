@@ -15,6 +15,13 @@ ip -4 -o addr | grep -qw "$NODE_IP" \
 
 mkdir -p /etc/rancher/k3s
 [ -f /etc/rancher/k3s/config.yaml ] && cp /etc/rancher/k3s/config.yaml "/etc/rancher/k3s/config.yaml.bak-$(date +%Y%m%d%H%M%S)"
+# Pods resolve outside names through CoreDNS, which forwards to the resolv.conf kubelet hands
+# it when its pod starts. A board that boots onto a fallback network (hotspot, second Wi-Fi)
+# freezes that network's DNS server into CoreDNS, and pods can no longer resolve anything
+# once the board moves back. A fixed upstream list avoids that; set UPSTREAM_DNS to override.
+UPSTREAM_DNS=${UPSTREAM_DNS:-"1.1.1.1 8.8.8.8"}
+: > /etc/rancher/k3s/resolv.conf
+for ns in $UPSTREAM_DNS; do echo "nameserver $ns" >> /etc/rancher/k3s/resolv.conf; done
 # node-ip pins the address k3s advertises; without it a DHCP change breaks every agent.
 # disable-network-policy: the stock Jetson (L4T) kernel lacks the iptables physdev match
 # (CONFIG_NETFILTER_XT_MATCH_PHYSDEV unset), so k3s's network-policy controller fails every
@@ -23,6 +30,7 @@ cat > /etc/rancher/k3s/config.yaml <<CFG
 node-ip: $NODE_IP
 write-kubeconfig-mode: "0644"
 disable-network-policy: true
+resolv-conf: /etc/rancher/k3s/resolv.conf
 CFG
 
 k3s_install() { curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" sh -s - server; }

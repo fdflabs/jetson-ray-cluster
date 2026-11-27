@@ -20,7 +20,14 @@ curl -sk -o /dev/null --max-time 5 "https://$SERVER_IP:6443/" \
 
 mkdir -p /etc/rancher/k3s
 [ -f /etc/rancher/k3s/config.yaml ] && cp /etc/rancher/k3s/config.yaml "/etc/rancher/k3s/config.yaml.bak-$(date +%Y%m%d%H%M%S)"
-echo "node-ip: $NODE_IP" > /etc/rancher/k3s/config.yaml
+# Pods resolve outside names through CoreDNS, which forwards to the resolv.conf kubelet hands
+# it when its pod starts. A board that boots onto a fallback network (hotspot, second Wi-Fi)
+# freezes that network's DNS server into CoreDNS, and pods can no longer resolve anything
+# once the board moves back. A fixed upstream list avoids that; set UPSTREAM_DNS to override.
+UPSTREAM_DNS=${UPSTREAM_DNS:-"1.1.1.1 8.8.8.8"}
+: > /etc/rancher/k3s/resolv.conf
+for ns in $UPSTREAM_DNS; do echo "nameserver $ns" >> /etc/rancher/k3s/resolv.conf; done
+printf 'node-ip: %s\nresolv-conf: /etc/rancher/k3s/resolv.conf\n' "$NODE_IP" > /etc/rancher/k3s/config.yaml
 
 case "$ROLE" in
   "") ;;
